@@ -183,6 +183,8 @@ function createRoom({ code, playerId, name, socketId, variant }) {
     currentPlayerId: null,
     direction: 1,
     pendingDraw: 0,
+    pendingSkipPlayerId: null,
+    pendingSkipTurns: 0,
     pendingDrawType: null,
     pendingWildDrawColor: null,
     drawnPlayableCardId: null,
@@ -222,9 +224,25 @@ function advanceTurn(room, steps = 1) {
 
   const currentIndex = activeIds.indexOf(room.currentPlayerId);
   const startIndex = currentIndex >= 0 ? currentIndex : 0;
-  const nextIndex =
+  let nextIndex =
     (startIndex + room.direction * steps + activeIds.length * steps) %
     activeIds.length;
+
+  // In a two-player game, stacked skips belong to the opponent only.
+  // A draw penalty is resolved first; any remaining skips stay with that player.
+  if (
+    activeIds.length === 2 &&
+    currentIndex >= 0 &&
+    steps === 1 &&
+    room.pendingSkipTurns > 0 &&
+    activeIds[nextIndex] === room.pendingSkipPlayerId &&
+    !room.pendingDraw &&
+    !room.pendingWildDrawColor
+  ) {
+    room.pendingSkipTurns -= 1;
+    if (!room.pendingSkipTurns) room.pendingSkipPlayerId = null;
+    nextIndex = (nextIndex + room.direction + activeIds.length) % activeIds.length;
+  }
   room.currentPlayerId = activeIds[nextIndex];
 }
 
@@ -403,7 +421,16 @@ function applyPlayedCards(room, playerId, cards, faces, chosenColor, context) {
     return;
   }
 
-  advanceTurn(room, skipCount + 1);
+  const activeIds = getActivePlayerIds(room);
+  if (skipCount > 0 && activeIds.length === 2) {
+    const opponentId = activeIds.find((id) => id !== playerId);
+    if (room.pendingSkipPlayerId !== opponentId) room.pendingSkipTurns = 0;
+    room.pendingSkipPlayerId = opponentId;
+    room.pendingSkipTurns = (room.pendingSkipTurns || 0) + skipCount;
+    advanceTurn(room, 1);
+  } else {
+    advanceTurn(room, skipCount + 1);
+  }
   context.emitRoomUpdate(room);
 }
 
@@ -510,6 +537,8 @@ function startGame(room) {
   room.currentPlayerId = room.turnOrder[0] || null;
   room.direction = 1;
   room.pendingDraw = 0;
+  room.pendingSkipPlayerId = null;
+  room.pendingSkipTurns = 0;
   room.pendingDrawType = null;
   room.pendingWildDrawColor = null;
   room.drawnPlayableCardId = null;
@@ -541,6 +570,8 @@ function replay(room) {
   room.currentPlayerId = null;
   room.direction = 1;
   room.pendingDraw = 0;
+  room.pendingSkipPlayerId = null;
+  room.pendingSkipTurns = 0;
   room.pendingDrawType = null;
   room.pendingWildDrawColor = null;
   room.drawnPlayableCardId = null;
@@ -553,6 +584,10 @@ function replay(room) {
 
 function removePlayer(room, playerId) {
   room.turnOrder = room.turnOrder.filter((id) => id !== playerId);
+  if (room.pendingSkipPlayerId === playerId || getActivePlayerIds(room).length < 2) {
+    room.pendingSkipPlayerId = null;
+    room.pendingSkipTurns = 0;
+  }
   if (room.currentPlayerId === playerId) {
     room.drawnPlayableCardId = null;
     advanceTurn(room, 1);

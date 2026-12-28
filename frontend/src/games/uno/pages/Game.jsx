@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { socket } from "../../../shared/socket";
 
 const classicImages = require.context(
@@ -157,7 +164,12 @@ function UnoCard({
         selected ? "is-selected" : ""
       } ${unplayable ? "is-unplayable" : ""} ${playable ? "is-playable" : ""} ${compact ? "is-compact" : ""}`}
       onClick={onClick && !disabled ? onClick : undefined}
-      aria-label={card ? `${card.color || "Joker"} ${card.type}` : "Carte UNO"}
+      aria-pressed={Component === "button" ? selected : undefined}
+      aria-label={
+        card
+          ? `${COLOR_LABEL_BY_ID[card.color] || "Joker"} ${card.type === "number" ? card.value : card.type}`
+          : "Carte UNO"
+      }
     >
       <img
         src={getCardImage(card, room)}
@@ -169,6 +181,277 @@ function UnoCard({
         <span className="uno-order-badge">{orderBadge}</span>
       ) : null}
     </Component>
+  );
+}
+
+function UnoHand({ cards, renderCard }) {
+  const viewportRef = useRef(null);
+  const trackRef = useRef(null);
+  const motionRef = useRef({ center: 0, cards: new Map(), config: null, frame: null, time: 0 });
+  const dragRef = useRef(null);
+  const suppressClick = useRef(false);
+  const snapTimer = useRef(null);
+  const [width, setWidth] = useState(0);
+  const [bounds, setBounds] = useState({ previous: false, next: false });
+  const [dragging, setDragging] = useState(false);
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return undefined;
+    const measure = () => setWidth(viewport.clientWidth);
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, []);
+
+  const geometry = useMemo(() => {
+    const cardWidth = Math.round(Math.min(100, Math.max(52, width * .20)));
+    const height = cardWidth / .65;
+    const gaps = Math.max(0, cards.length - 1);
+    // Keep a shallow arc, with closely overlapped cards like a mobile card hand.
+    const radius = Math.max(cardWidth * 5.5, Math.min(width * 2.8, Math.max(1, gaps) * cardWidth * 1.1));
+    const available = Math.max(0, width / 2 - 8);
+    let low = 0;
+    let high = .65;
+    for (let i = 0; i < 18; i += 1) {
+      const angle = (low + high) / 2;
+      const extent = (radius + height) * Math.sin(angle) + cardWidth / 2 * Math.cos(angle);
+      if (extent <= available) low = angle;
+      else high = angle;
+    }
+    const limit = Math.max(.001, low);
+    const maxDistance = radius * limit;
+    const overflow = gaps * cardWidth * .36 / 2 > maxDistance;
+    const spacing = overflow
+      ? cardWidth * .44
+      : gaps ? Math.min(cardWidth * .54, maxDistance / (gaps / 2)) : 0;
+    const step = spacing / radius;
+    const firstCenter = overflow ? Math.floor(maxDistance / spacing) : gaps / 2;
+    const lastCenter = overflow ? gaps - firstCenter : gaps / 2;
+    const edgeAngle = overflow ? limit + cardWidth / radius : gaps * step / 2;
+    const depth = radius * (1 - Math.cos(edgeAngle));
+    return { cardWidth, height, radius, limit, step, gaps, overflow, firstCenter, lastCenter,
+      trackHeight: Math.ceil(height + depth + 38), bottom: Math.ceil(depth + 13) };
+  }, [width, cards.length]);
+
+  const updateBounds = useCallback(() => {
+    const motion = motionRef.current;
+    const config = motion.config;
+    const previous = Boolean(config?.overflow && motion.center > config.firstCenter + .01);
+    const next = Boolean(config?.overflow && motion.center < config.lastCenter - .01);
+    setBounds(old => old.previous === previous && old.next === next ? old : { previous, next });
+  }, []);
+
+  const animate = useCallback(() => {
+    const motion = motionRef.current;
+    const tick = (time) => {
+      const config = motion.config;
+      const track = trackRef.current;
+      if (!config || !track) { motion.frame = null; return; }
+      const dt = motion.time ? Math.min(.032, (time - motion.time) / 1000) : 1 / 60;
+      motion.time = time;
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      let moving = false;
+      for (let i = 0; i < track.children.length; i += 1) {
+        const element = track.children[i];
+        const state = motion.cards.get(element.dataset.cardKey);
+        if (!state) continue;
+        const goal = i - motion.center;
+        if (reduced || Math.abs(state.phase - goal) > 5) {
+          state.phase = goal;
+          state.velocity = 0;
+        } else {
+          // Each card has its own spring. Cards farther from the center settle a little later.
+          const distance = Math.min(1, Math.abs(goal * config.step) / config.limit);
+          const stiffness = 230 - 65 * distance;
+          const damping = 2 * Math.sqrt(stiffness) * .94;
+          state.velocity += ((goal - state.phase) * stiffness - state.velocity * damping) * dt;
+          state.phase += state.velocity * dt;
+          if (Math.abs(goal - state.phase) < .001 && Math.abs(state.velocity) < .01) {
+            state.phase = goal;
+            state.velocity = 0;
+          } else moving = true;
+        }
+        const rawAngle = state.phase * config.step;
+        // Cards outside the window remain opaque and move beyond its clipped edges.
+        const angle = Math.max(-.9, Math.min(.9, rawAngle));
+        const x = config.radius * Math.sin(angle);
+        const y = config.radius * (1 - Math.cos(angle));
+        element.style.transform = "translate3d(" + (x - config.cardWidth / 2).toFixed(2) + "px," + y.toFixed(2) + "px,0) rotate(" + angle.toFixed(4) + "rad)";
+        element.style.setProperty("--fan-counter-angle", (-angle * 180 / Math.PI).toFixed(2) + "deg");
+      }
+      motion.frame = moving ? requestAnimationFrame(tick) : null;
+      if (!moving) motion.time = 0;
+    };
+    if (motion.frame === null) {
+      motion.time = 0;
+      motion.frame = requestAnimationFrame(tick);
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!width) return undefined;
+    const motion = motionRef.current;
+    const previous = motion.config;
+    motion.config = geometry;
+    if (!geometry.overflow) motion.center = geometry.gaps / 2;
+    else if (!previous?.overflow) motion.center = geometry.firstCenter;
+    else motion.center = Math.max(geometry.firstCenter, Math.min(geometry.lastCenter, motion.center));
+    const updated = new Map();
+    cards.forEach((card, index) => {
+      const key = String(card.id);
+      const old = motion.cards.get(key);
+      updated.set(key, old
+        ? { phase: old.phase + index - old.index, velocity: old.velocity, index }
+        : { phase: index - motion.center, velocity: 0, index });
+    });
+    motion.cards = updated;
+    updateBounds();
+    animate();
+    return undefined;
+  }, [width, geometry, cards, animate, updateBounds]);
+
+  useEffect(() => () => {
+    const motion = motionRef.current;
+    if (motion.frame !== null) cancelAnimationFrame(motion.frame);
+    clearTimeout(snapTimer.current);
+  }, []);
+
+  const setCenter = useCallback((value) => {
+    const motion = motionRef.current;
+    if (!motion.config?.overflow) return;
+    const center = Math.max(motion.config.firstCenter, Math.min(motion.config.lastCenter, value));
+    if (center === motion.center) return;
+    motion.center = center;
+    updateBounds();
+    animate();
+  }, [animate, updateBounds]);
+
+  const move = useCallback((direction) => {
+    clearTimeout(snapTimer.current);
+    setCenter(Math.round(motionRef.current.center) + direction);
+  }, [setCenter]);
+
+  const snap = useCallback(() => {
+    clearTimeout(snapTimer.current);
+    snapTimer.current = setTimeout(() => setCenter(Math.round(motionRef.current.center)), 120);
+  }, [setCenter]);
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return undefined;
+    const onWheel = (event) => {
+      const motion = motionRef.current;
+      const config = motion.config;
+      if (!config?.overflow || event.ctrlKey) return;
+      const raw = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      const delta = raw * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientWidth : 1);
+      if (!delta || (delta < 0 && motion.center <= config.firstCenter) || (delta > 0 && motion.center >= config.lastCenter)) return;
+      event.preventDefault();
+      setCenter(motion.center + delta / (config.cardWidth * .65));
+      snap();
+    };
+    viewport.addEventListener("wheel", onWheel, { passive: false });
+    return () => viewport.removeEventListener("wheel", onWheel);
+  }, [setCenter, snap]);
+
+  const endDrag = () => {
+    if (dragRef.current?.active) {
+      setDragging(false);
+      snap();
+    }
+    dragRef.current = null;
+  };
+
+  return (
+    <section className="uno-hand" aria-label="Ma main">
+      <header className="uno-hand-header">
+        <div className="uno-hand-heading">
+          <span className="uno-hand-eyebrow">Cartes en main</span>
+          <h2>Ma main <span className="uno-hand-count">{cards.length}</span></h2>
+        </div>
+        {geometry.overflow && (
+          <nav className="uno-hand-nav" aria-label="Parcourir les cartes">
+            <button type="button" onClick={() => move(-1)} disabled={!bounds.previous} aria-label="Cartes précédentes">‹</button>
+            <button type="button" onClick={() => move(1)} disabled={!bounds.next} aria-label="Cartes suivantes">›</button>
+          </nav>
+        )}
+      </header>
+      <div
+        ref={viewportRef}
+        className={"uno-hand-viewport " + (geometry.overflow ? "is-scrollable " : "") + (dragging ? "is-dragging" : "")}
+        role="region"
+        aria-label="Cartes de ma main"
+        tabIndex={geometry.overflow ? 0 : undefined}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+            event.preventDefault();
+            move(event.key === "ArrowLeft" ? -1 : 1);
+          }
+        }}
+        onFocusCapture={(event) => {
+          const card = event.target.closest(".uno-hand-card");
+          if (card && geometry.overflow && event.target.matches(":focus-visible")) {
+            const index = Number(card.dataset.index);
+            const center = motionRef.current.center;
+            const visibleRadius = Math.max(0, geometry.limit / geometry.step - .5);
+            if (Math.abs(index - center) > visibleRadius) {
+              clearTimeout(snapTimer.current);
+              setCenter(index - Math.sign(index - center) * visibleRadius);
+            }
+          }
+        }}
+        onPointerDown={(event) => {
+          suppressClick.current = false;
+          if (!geometry.overflow || event.button !== 0) return;
+          clearTimeout(snapTimer.current);
+          dragRef.current = { x: event.clientX, center: motionRef.current.center, active: false };
+        }}
+        onPointerMove={(event) => {
+          const drag = dragRef.current;
+          if (!drag) return;
+          const delta = event.clientX - drag.x;
+          if (!drag.active && Math.abs(delta) < 6) return;
+          if (!drag.active) {
+            drag.active = true;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            setDragging(true);
+            suppressClick.current = true;
+          }
+          setCenter(drag.center - delta / (geometry.cardWidth * .65));
+        }}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onLostPointerCapture={endDrag}
+        onPointerLeave={() => { if (!dragRef.current?.active) dragRef.current = null; }}
+        onClickCapture={(event) => {
+          if (!suppressClick.current) return;
+          event.preventDefault();
+          event.stopPropagation();
+          suppressClick.current = false;
+        }}
+      >
+        <div ref={trackRef} className="uno-hand-track" style={{
+          "--hand-card-width": geometry.cardWidth + "px",
+          "--hand-height": geometry.trackHeight + "px",
+          "--hand-bottom": geometry.bottom + "px",
+        }}>
+          {cards.map((card, index) => (
+            <div key={card.id} className="uno-hand-card" data-card-key={String(card.id)}
+              data-index={index} style={{ "--fan-layer": index + 1 }}>
+              <div className="uno-fan-card-face">{renderCard(card)}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+      {geometry.overflow && <p className="uno-hand-hint">Glisse les cartes horizontalement pour parcourir ta main.</p>}
+    </section>
   );
 }
 
@@ -430,7 +713,12 @@ export default function Game({ room, myId, onLeave }) {
 
           <div className="uno-pile">
             <span>Pile</span>
-            <UnoCard card={room.discardTop} room={room} compact />
+            <UnoCard
+              key={`${room.discardTop?.id || "empty"}-${room.side || "light"}`}
+              card={room.discardTop}
+              room={room}
+              compact
+            />
           </div>
         </div>
 
@@ -516,6 +804,39 @@ export default function Game({ room, myId, onLeave }) {
         )}
       </div>
 
+      <UnoHand
+        cards={sortedHand}
+        renderCard={(card) => {
+          const selected = selectedIds.includes(card.id);
+          const orderIndex = selectedIds.indexOf(card.id);
+
+          const canSelect =
+            isMyTurn &&
+            (!selectedStackKey
+              ? canStartSelection(card, room)
+              : card.stackKey === selectedStackKey);
+
+          const showPlayability = isMyTurn && !requiresColorChoice;
+          const unplayable = showPlayability && !canSelect;
+          const playable = showPlayability && canSelect && !selected;
+
+          return (
+            <UnoCard
+              card={card}
+              room={room}
+              selected={selected}
+              disabled={!isMyTurn || !canSelect}
+              unplayable={unplayable}
+              playable={playable}
+              onClick={() => handleSelectCard(card)}
+              orderBadge={
+                selected && selectedIds.length > 1 ? orderIndex + 1 : null
+              }
+            />
+          );
+        }}
+      />
+
       {isMyTurn && (
         <div className="uno-actions">
           <button
@@ -538,40 +859,6 @@ export default function Game({ room, myId, onLeave }) {
           </button>
         </div>
       )}
-
-      <div className="uno-hand">
-        {sortedHand.map((card) => {
-          const selected = selectedIds.includes(card.id);
-          const orderIndex = selectedIds.indexOf(card.id);
-
-          const canSelect =
-            isMyTurn &&
-            (!selectedStackKey
-              ? canStartSelection(card, room)
-              : card.stackKey === selectedStackKey);
-
-          const showPlayability = isMyTurn && !requiresColorChoice;
-          const unplayable = showPlayability && !canSelect;
-          const playable = showPlayability && canSelect && !selected;
-
-          return (
-            <div key={card.id} className="uno-hand-card">
-              <UnoCard
-                card={card}
-                room={room}
-                selected={selected}
-                disabled={!isMyTurn || !canSelect}
-                unplayable={unplayable}
-                playable={playable}
-                onClick={() => handleSelectCard(card)}
-                orderBadge={
-                  selected && selectedIds.length > 1 ? orderIndex + 1 : null
-                }
-              />
-            </div>
-          );
-        })}
-      </div>
     </div>
   );
 }
