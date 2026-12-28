@@ -25,6 +25,9 @@ const { cancelRoomCleanup, rooms, scheduleRoomCleanup } = require("./rooms/store
 const { genCode } = require("./shared/random");
 
 const app = express();
+app.get(["/", "/health"], (_request, response) => {
+  response.json({ service: "bmc-backend", status: "ok" });
+});
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
