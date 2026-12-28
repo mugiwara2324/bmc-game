@@ -7,6 +7,7 @@ const {
   BMC_GAME_ID,
   SKYJO_GAME_ID,
   UNO_GAME_ID,
+  LOUP_GAROU_GAME_ID,
   getCreateGameId,
   getGame,
 } = require("./games/registry");
@@ -14,6 +15,7 @@ const bizu = require("./games/bizu/engine");
 const bmc = require("./games/blancMangerCoco/engine");
 const skyjo = require("./games/skyjo/engine");
 const uno = require("./games/uno/engine");
+const loupGarou = require("./games/loupGarou/engine");
 const {
   attachPlayerToSocket,
   getConnectedCount,
@@ -62,11 +64,15 @@ function removePlayerFromRoom(room, playerId) {
 }
 
 io.on("connection", (socket) => {
-  socket.on("create_room", ({ name, maxScore, gameId, variant }, cb) => {
+  socket.on("create_room", ({ name, maxScore, gameId, variant, config }, cb) => {
     const code = genCode();
     const playerId = uuidv4();
     const selectedGameId = getCreateGameId(gameId);
     const game = getGame(selectedGameId);
+    if (selectedGameId === LOUP_GAROU_GAME_ID) {
+      const validation = loupGarou.validateConfig(config);
+      if (validation.error) return cb(validation);
+    }
 
     rooms[code] = game.createRoom({
       code,
@@ -75,6 +81,7 @@ io.on("connection", (socket) => {
       socketId: socket.id,
       maxScore,
       variant,
+      config,
     });
 
     socket.join(code);
@@ -100,6 +107,11 @@ io.on("connection", (socket) => {
     if (!room) return cb({ error: "Code invalide" });
     if (room.phase !== "lobby") return cb({ error: "Partie déjà commencée" });
 
+    if (room.gameId === LOUP_GAROU_GAME_ID &&
+        Object.keys(room.players).length >= loupGarou.totalCards(room.config)) {
+      return cb({ error: "Toutes les places sont occupées." });
+    }
+
     if (
       room.gameId === SKYJO_GAME_ID &&
       Object.keys(room.players).length >= skyjo.SKYJO_MAX_PLAYERS
@@ -110,7 +122,9 @@ io.on("connection", (socket) => {
     }
 
     const playerId = uuidv4();
-    if (room.gameId === SKYJO_GAME_ID) {
+    if (room.gameId === LOUP_GAROU_GAME_ID) {
+      room.players[playerId] = loupGarou.createPlayer(name, socket.id);
+    } else if (room.gameId === SKYJO_GAME_ID) {
       room.players[playerId] = skyjo.createPlayer(name, socket.id);
     } else if (room.gameId === UNO_GAME_ID) {
       room.players[playerId] = uno.createPlayer(name, socket.id);
@@ -151,6 +165,7 @@ io.on("connection", (socket) => {
     }
 
     attachPlayerToSocket(socket, room, playerId, cancelRoomCleanup);
+    if (room.gameId === LOUP_GAROU_GAME_ID) loupGarou.onPresenceChange(room);
     emitRoomUpdate(room);
 
     cb({
@@ -203,6 +218,11 @@ io.on("connection", (socket) => {
 
     if (!isCurrentSocket(room, socket.data.playerId, socket.id)) return;
     if (!room || room.host !== socket.data.playerId) return;
+
+    if (room.gameId === LOUP_GAROU_GAME_ID) {
+      if (loupGarou.startGame(room).ok) emitRoomUpdate(room);
+      return;
+    }
 
     if (room.gameId === SKYJO_GAME_ID) {
       if (getConnectedCount(room) < 2) return;
@@ -319,6 +339,12 @@ io.on("connection", (socket) => {
 
     if (!room || room.host !== playerId || room.phase !== "scores") return;
 
+    if (room.gameId === LOUP_GAROU_GAME_ID) {
+      loupGarou.resetToLobby(room);
+      emitRoomUpdate(room);
+      return;
+    }
+
     if (room.gameId === SKYJO_GAME_ID) {
       skyjo.resetToLobby(room);
       emitRoomUpdate(room);
@@ -333,6 +359,26 @@ io.on("connection", (socket) => {
 
     bmc.replay(room);
     emitRoomUpdate(room);
+  });
+
+  socket.on("loup_garou_config", (config, cb) => {
+    const room = rooms[socket.data.code];
+    const id = socket.data.playerId;
+    if (!room || room.gameId !== LOUP_GAROU_GAME_ID || room.host !== id ||
+        !isCurrentSocket(room, id, socket.id)) return cb?.({ error: "Action indisponible." });
+    const result = loupGarou.configure(room, config);
+    if (result.ok) emitRoomUpdate(room);
+    cb?.(result);
+  });
+
+  socket.on("loup_garou_action", (action, cb) => {
+    const room = rooms[socket.data.code];
+    const id = socket.data.playerId;
+    if (!room || room.gameId !== LOUP_GAROU_GAME_ID ||
+        !isCurrentSocket(room, id, socket.id)) return cb?.({ error: "Action indisponible." });
+    const result = loupGarou.act(room, id, action);
+    if (result.ok) emitRoomUpdate(room);
+    cb?.(result);
   });
 
   socket.on("bizu_draw_card", () => {
@@ -521,6 +567,7 @@ io.on("connection", (socket) => {
     player.connected = false;
     player.socketId = null;
     player.disconnectedAt = Date.now();
+    if (room.gameId === LOUP_GAROU_GAME_ID) loupGarou.onPresenceChange(room);
 
     if (room.gameId === BMC_GAME_ID && room.phase === "playing" && bmc.maybeRevealCards(room, getGameContext())) return;
     if (room.gameId === BMC_GAME_ID && room.phase === "voting" && bmc.finalizeVoting(room, getGameContext())) return;

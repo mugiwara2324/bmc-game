@@ -1,3 +1,8 @@
+import LoupGarouHome from "./loupGarou/pages/Home";
+import LoupGarouLobby from "./loupGarou/pages/Lobby";
+import LoupGarouGame from "./loupGarou/pages/Game";
+import LoupGarouGameOver from "./loupGarou/pages/GameOver";
+import logoLoupGarou from "./loupGarou/assets/loup-garou.svg";
 import BmcHome from "./blancMangerCoco/pages/Home";
 import BmcLobby from "./blancMangerCoco/pages/Lobby";
 import BmcGame from "./blancMangerCoco/pages/Game";
@@ -69,6 +74,20 @@ export const games = [
       Lobby: BizuLobby,
       Game: BizuGame,
       GameOver: BizuGameOver,
+    },
+  },
+  {
+    id: "loup-garou",
+    title: "Loup-Garou",
+    subtitle: "Identités secrètes au village",
+    description: "Composez les rôles, enquêtez le jour et découvrez qui se cache parmi les loups.",
+    badge: "Nouveau",
+    logo: logoLoupGarou,
+    screens: {
+      Home: LoupGarouHome,
+      Lobby: LoupGarouLobby,
+      Game: LoupGarouGame,
+      GameOver: LoupGarouGameOver,
     },
   },
   {

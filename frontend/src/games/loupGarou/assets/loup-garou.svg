@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" role="img" aria-label="Emblème du Loup-Garou">
+  <defs>
+    <linearGradient id="sky" x2="1" y2="1"><stop stop-color="#293451"/><stop offset="1" stop-color="#101829"/></linearGradient>
+    <linearGradient id="moon" x2=".8" y2="1"><stop stop-color="#f8e9ba"/><stop offset="1" stop-color="#b6a5e8"/></linearGradient>
+  </defs>
+  <rect x="3" y="3" width="194" height="194" rx="38" fill="url(#sky)" stroke="#756a9a" stroke-width="3"/>
+  <circle cx="107" cy="79" r="48" fill="url(#moon)"/>
+  <g fill="#e1d8ff"><circle cx="38" cy="43" r="2"/><circle cx="157" cy="37" r="2"/><circle cx="170" cy="75" r="1.5"/><path d="M47 64l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/></g>
+  <path d="M20 157l21-37 12 14 17-28 15 23 24-19 27 19 18-21 25 49v14H20z" fill="#354566"/>
+  <path d="M62 145l10-25-3-43 27 21 25-2 22-25-2 44 14 19-17 13-27 21-27-6z" fill="#111a2b" stroke="#847ab4" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M72 120l20-11 20 9 22-12 8 10-19 12-15 25-23-8z" fill="#536484"/>
+  <path d="M91 125l16 5 10 18-15-7z" fill="#a2a4c8"/>
+  <path d="M117 129l14-10 14 9-22 16-6-4z" fill="#7887a6"/>
+  <path d="M127 125l10-2-4 5-6 1z" fill="#f3c574"/>
+  <path d="M140 126l12 7-10 5-6-5z" fill="#0c1424"/>
+  <path d="M95 147l17 10 20-12-20 23z" fill="#8793b5"/>
+</svg>
